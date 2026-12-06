@@ -1,18 +1,28 @@
 name: Release
 
-# Builds Linux Flatpak + Windows NSIS installer, then creates a GitHub Release
-# tagged from Cargo.toml's version (e.g. 2.2.7 → v2.2.7).
+# Builds the Tauri app and publishes a GitHub Release tagged from the app
+# version (src-tauri/tauri.conf.json, e.g. 3.0.0 → v3.0.0).
 #
-# Skips when that tag/release already exists so docs-only pushes to main are cheap.
-# Bump `[package].version` in Cargo.toml to cut a new release.
+# - Windows (NSIS installer) is the primary target: if it fails, nothing is published.
+# - Linux (AppImage + .deb) is best-effort: a failure there doesn't block the release.
+# - Pushes to main skip quietly when the tag already exists, so docs-only pushes are cheap.
+#   Bump the version in tauri.conf.json, src-tauri/Cargo.toml and package.json to cut a release.
+# - Run manually from any branch to get a draft release for testing.
+#
+# Optional repository secrets, baked in at build time for cloud sync:
+#   PMV_DROPBOX_APP_KEY, PMV_GOOGLE_CLIENT_ID, PMV_GOOGLE_CLIENT_SECRET
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
+      draft:
+        description: "Publish as a draft release (for testing)"
+        type: boolean
+        default: true
       force:
-        description: "Rebuild and recreate the release for the current Cargo.toml version"
+        description: "Rebuild and replace the release if this version already exists"
         type: boolean
         default: false
 
@@ -25,8 +35,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Must match the `dioxus` crate in Cargo.lock (dx warns / can misbehave otherwise).
-  DX_VERSION: "0.7.9"
 
 jobs:
   version:
@@ -41,29 +49,30 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Read Cargo.toml version
+      - name: Read and cross-check versions
         id: meta
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
         run: |
           set -euo pipefail
-          VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
-          if [[ -z "$VERSION" ]]; then
-            echo "Could not parse version from Cargo.toml" >&2
-            exit 1
+          VERSION="$(jq -r .version src-tauri/tauri.conf.json)"
+          CARGO="$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n1)"
+          NPM="$(jq -r .version package.json)"
+          if [[ -z "$VERSION" || "$VERSION" == "null" ]]; then
+            echo "::error::No version in src-tauri/tauri.conf.json"; exit 1
+          fi
+          if [[ "$VERSION" != "$CARGO" || "$VERSION" != "$NPM" ]]; then
+            echo "::error::Versions differ: tauri.conf.json=$VERSION Cargo.toml=$CARGO package.json=$NPM"; exit 1
           fi
           TAG="v${VERSION}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
           EXISTS=false
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            EXISTS=true
-          elif git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+          if gh release view "$TAG" >/dev/null 2>&1 || git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             EXISTS=true
           fi
-
           if [[ "$EXISTS" == "true" && "$FORCE" != "true" ]]; then
             echo "Release ${TAG} already exists — skipping build."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
@@ -72,177 +81,162 @@ jobs:
             echo "should_release=true" >> "$GITHUB_OUTPUT"
           fi
 
-  build-linux:
-    name: Build Linux Flatpak
-    needs: version
-    if: needs.version.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
-      options: --privileged
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Generate cargo-sources.json
-        run: |
-          set -euo pipefail
-          chmod +x scripts/gen-cargo-sources.sh
-          if ! command -v uv >/dev/null 2>&1; then
-            curl -LsSf https://astral.sh/uv/install.sh | sh
-          fi
-          export PATH="$HOME/.local/bin:$PATH"
-          ./scripts/gen-cargo-sources.sh
-          test -s packaging/flatpak/cargo-sources.json
-
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
-        with:
-          bundle: PMVHeaven-${{ needs.version.outputs.version }}-x86_64.flatpak
-          manifest-path: packaging/flatpak/com.pmvheaven.Desktop.yml
-          cache-key: flatpak-release-${{ github.sha }}
-          upload-artifact: false
-
-      - name: Stage Flatpak artifact
-        run: |
-          set -euo pipefail
-          VERSION="${{ needs.version.outputs.version }}"
-          mkdir -p dist
-          SRC="$(find . -maxdepth 4 -type f -name '*.flatpak' | head -n1)"
-          if [[ -z "$SRC" ]]; then
-            echo "No Flatpak bundle produced" >&2
-            find . -name '*.flatpak' 2>/dev/null | head -20 >&2 || true
-            exit 1
-          fi
-          cp "$SRC" "dist/PMVHeaven-${VERSION}-x86_64.flatpak"
-          ls -lh dist/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-flatpak
-          path: dist/*.flatpak
-          if-no-files-found: error
-
   build-windows:
-    name: Build Windows installer
+    name: Windows installer
     needs: version
     if: needs.version.outputs.should_release == 'true'
     runs-on: windows-latest
+    env:
+      PMV_DROPBOX_APP_KEY: ${{ secrets.PMV_DROPBOX_APP_KEY }}
+      PMV_GOOGLE_CLIENT_ID: ${{ secrets.PMV_GOOGLE_CLIENT_ID }}
+      PMV_GOOGLE_CLIENT_SECRET: ${{ secrets.PMV_GOOGLE_CLIENT_SECRET }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: src-tauri
           key: windows-release
 
-      - uses: cargo-bins/cargo-binstall@main
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
 
-      - name: Install dioxus-cli
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          cargo binstall "dioxus-cli@${DX_VERSION}" -y --force --disable-strategies compile
-          dx --version
+      - name: Type-check frontend
+        run: pnpm check
 
-      - name: Bundle NSIS installer
-        shell: bash
-        run: dx bundle --platform desktop --release --package-types nsis
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked --lib
+
+      - name: Build NSIS installer
+        run: pnpm tauri build --bundles nsis -- --locked
 
       - name: Stage artifact
         shell: bash
         run: |
           set -euo pipefail
           VERSION="${{ needs.version.outputs.version }}"
-          mkdir -p dist
-          SRC="$(find target/dx -type f \( -iname '*setup*.exe' -o -iname '*.exe' \) ! -path '*/deps/*' | head -n1)"
-          if [[ -z "$SRC" ]]; then
-            echo "No Windows installer exe produced" >&2
-            find target/dx -type f | head -200 >&2 || true
-            exit 1
-          fi
-          DEST="dist/PMVHeaven-${VERSION}-x86_64-setup.exe"
-          cp "$SRC" "$DEST"
-          ls -lh dist/
+          SRC="$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -n1)"
+          mkdir -p out
+          cp "$SRC" "out/PMVHeaven-${VERSION}-x86_64-setup.exe"
+          ls -lh out/
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: dist/*.exe
+          path: out/*.exe
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux AppImage + deb
+    needs: version
+    if: needs.version.outputs.should_release == 'true'
+    # Best-effort until Linux packaging gets its own pass.
+    continue-on-error: true
+    # Oldest supported runner, so the AppImage runs on older glibc.
+    runs-on: ubuntu-22.04
+    env:
+      PMV_DROPBOX_APP_KEY: ${{ secrets.PMV_DROPBOX_APP_KEY }}
+      PMV_GOOGLE_CLIENT_ID: ${{ secrets.PMV_GOOGLE_CLIENT_ID }}
+      PMV_GOOGLE_CLIENT_SECRET: ${{ secrets.PMV_GOOGLE_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            libssl-dev libsecret-1-dev libdbus-1-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: linux-release
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build AppImage and deb
+        run: pnpm tauri build --bundles appimage,deb -- --locked
+
+      - name: Stage artifacts
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.version.outputs.version }}"
+          B=src-tauri/target/release/bundle
+          mkdir -p out
+          cp "$(ls $B/appimage/*.AppImage | head -n1)" "out/PMVHeaven-${VERSION}-x86_64.AppImage"
+          cp "$(ls $B/deb/*.deb | head -n1)" "out/PMVHeaven-${VERSION}-amd64.deb"
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: out/*
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
-    needs: [version, build-linux, build-windows]
-    if: needs.version.outputs.should_release == 'true'
+    needs: [version, build-windows, build-linux]
+    if: always() && needs.version.outputs.should_release == 'true' && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
 
-      - name: Collect release assets
-        id: assets
-        run: |
-          set -euo pipefail
-          find artifacts -type f -print
-          mapfile -t FILES < <(find artifacts -type f \( -name '*.flatpak' -o -name '*.exe' \) | sort)
-          if [[ ${#FILES[@]} -lt 2 ]]; then
-            echo "Expected Flatpak + Windows exe; found ${#FILES[@]}" >&2
-            exit 1
-          fi
-          {
-            echo "files<<EOF"
-            printf '%s\n' "${FILES[@]}"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Create or update release
+      - name: Create or replace release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+          DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
         run: |
           set -euo pipefail
-          mapfile -t FILES < <(find artifacts -type f \( -name '*.flatpak' -o -name '*.exe' \) | sort)
+          mapfile -t FILES < <(find artifacts -type f \( -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' \) | sort)
+          printf '%s\n' "${FILES[@]}"
 
+          LINUX=""
+          if printf '%s\n' "${FILES[@]}" | grep -q AppImage; then
+            LINUX=$(printf '%s\n' \
+              "- **Linux:** \`PMVHeaven-${VERSION}-x86_64.AppImage\` (\`chmod +x\` and run) or \`PMVHeaven-${VERSION}-amd64.deb\`")
+          fi
           NOTES=$(printf '%s\n' \
             "## PMVHeaven ${VERSION}" \
             "" \
-            "Desktop builds for this release:" \
-            "" \
-            "- **Linux:** \`PMVHeaven-${VERSION}-x86_64.flatpak\` (install with Flatpak)" \
             "- **Windows:** \`PMVHeaven-${VERSION}-x86_64-setup.exe\`" \
+            "${LINUX}" \
             "" \
-            "### Linux install" \
-            "" \
-            "Needs Flathub + \`org.gnome.Platform//50\` once:" \
-            "" \
-            '```bash' \
-            "flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo" \
-            "flatpak install --user -y flathub org.gnome.Platform//50" \
-            "flatpak install --user -y ./PMVHeaven-${VERSION}-x86_64.flatpak" \
-            "flatpak run com.pmvheaven.Desktop" \
-            '```' \
-            "" \
-            "Source version is taken from \`Cargo.toml\`.")
+            "Your history, favorites and watch later carry over from earlier versions on first launch.")
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             if [[ "$FORCE" == "true" ]]; then
-              gh release delete "$TAG" --yes --cleanup-tag || true
+              gh release delete "$TAG" --yes --cleanup-tag
             else
-              echo "Release already exists and force=false" >&2
-              exit 1
+              echo "::error::Release $TAG already exists (run manually with force to replace it)"; exit 1
             fi
           fi
 
-          gh release create "$TAG" "${FILES[@]}" \
-            --title "PMVHeaven ${VERSION}" \
-            --notes "$NOTES" \
-            --target "${{ github.sha }}"
+          ARGS=(--title "PMVHeaven ${VERSION}" --notes "$NOTES" --target "${{ github.sha }}")
+          if [[ "$DRAFT" == "true" ]]; then ARGS+=(--draft); fi
+          gh release create "$TAG" "${FILES[@]}" "${ARGS[@]}"

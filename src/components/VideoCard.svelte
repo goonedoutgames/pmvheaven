@@ -4,7 +4,7 @@
   import { duration, compact, ago, likeRatio, ratingStyle, watchState } from '../lib/format';
   import { prefs } from '../lib/prefs.svelte';
   import { lib } from '../lib/session.svelte';
-  import { player, requestPlay, enqueue, inQueue } from '../lib/player.svelte';
+  import { player, requestPlay, enqueue, inQueue, removeFromQueue } from '../lib/player.svelte';
   import { openMenu } from '../lib/menu.svelte';
   import { href } from '../lib/router.svelte';
 
@@ -44,10 +44,16 @@
     e.preventDefault();
     requestPlay(video);
   }
-  function queueIt(e: MouseEvent) {
+  function playNext(e: MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
-    enqueue(video, { next: e.shiftKey });
+    enqueue(video, { next: true });
+  }
+  function toggleQueue(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (queued) removeFromQueue(video.id);
+    else enqueue(video);
   }
 </script>
 
@@ -91,9 +97,12 @@
       <span class="prog" style:--wp="{seen.pct}%"><i style:width="{Math.max(4, seen.pct)}%"></i></span>
     {/if}
     <span class="actions">
-      <button class="act" class:on={queued} title={queued ? 'In queue' : 'Add to queue (Shift: play next)'} onclick={queueIt}>
-        <Icon name={queued ? 'check' : 'plus'} size={16} />
-      </button>
+      {#if !isCurrent}
+        <button class="act" title="Play next" onclick={playNext}><Icon name="queueNext" size={16} /></button>
+        <button class="act" class:on={queued} title={queued ? 'In queue — click to remove' : 'Add to end of queue'} onclick={toggleQueue}>
+          <Icon name={queued ? 'check' : 'plus'} size={16} />
+        </button>
+      {/if}
       <button class="act" title="More" onclick={(e) => openMenu(e, video, extra)}><Icon name="more" size={16} /></button>
     </span>
   </a>
@@ -119,7 +128,7 @@
   .q { left: 6px; color: var(--accent-2); font-size: 10.5px; letter-spacing: 0.04em; }
 
   /* Thumbnail badges: one row, top-left, glassy so they sit on any frame. */
-  .badges { position: absolute; top: 6px; left: 6px; right: 76px; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
+  .badges { position: absolute; top: 6px; left: 6px; right: 6px; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
   .b { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 6px; border-radius: 6px; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; background: rgba(10, 6, 12, 0.72); border: 1px solid rgba(255, 255, 255, 0.1); backdrop-filter: blur(6px); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35); }
   .b.now { color: var(--accent-2); border-color: color-mix(in oklch, var(--accent) 50%, transparent); }
   .b.rating {
@@ -137,6 +146,7 @@
   .prog i { display: block; height: 100%; background: color-mix(in oklch, var(--accent) calc(100% - var(--wp)), var(--ok)); }
   .actions { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; opacity: 0; transform: translateY(-3px); transition: opacity 0.15s, transform 0.15s; }
   .card:hover .actions { opacity: 1; transform: none; }
+  .card:hover .badges { right: 112px; }
   .act { width: 30px; height: 30px; border-radius: 8px; border: 0; display: grid; place-items: center; background: rgba(10, 6, 12, 0.78); color: #fff; cursor: pointer; backdrop-filter: blur(6px); }
   .act:hover { background: var(--accent); color: var(--accent-ink); }
   .act.on { color: var(--accent); }

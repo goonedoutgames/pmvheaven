@@ -66,7 +66,7 @@
     {:else}
       <li class="empty-q">
         <p>Queue is empty.</p>
-        <p class="muted">Hover a video and press <b>+</b>, or right-click → Add to queue. <span class="kbd">Shift</span>+click + plays next.</p>
+        <p class="muted">Hover a video and use <b>Play next</b> or <b>+</b> to queue it, or right-click it.</p>
       </li>
     {/each}
   </ol>
