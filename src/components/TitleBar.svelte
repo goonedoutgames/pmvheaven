@@ -80,5 +80,7 @@
   .win button { width: 46px; border: 0; background: none; cursor: pointer; color: var(--text-2); display: grid; place-items: center; }
   .win button:hover { background: var(--surface-2); color: var(--text); }
   .win .close:hover { background: #7a1d3a; }
-  .win .close img { opacity: 0.85; }
+  /* The artwork is drawn in black; invert it for the dark title bar. */
+  .win .close img { opacity: 0.85; filter: invert(1); }
+  .win .close:hover img { opacity: 1; }
 </style>

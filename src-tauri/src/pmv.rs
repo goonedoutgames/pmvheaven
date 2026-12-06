@@ -116,8 +116,23 @@ impl Pmv {
     }
 
     async fn send(&self, method: Method, path: &str, query: &[(String, String)], body: Option<&Value>, auth: bool) -> Result<reqwest::Response> {
+        self.send_with(method, path, query, body, auth, None).await
+    }
+
+    async fn send_with(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<&Value>,
+        auth: bool,
+        timeout: Option<Duration>,
+    ) -> Result<reqwest::Response> {
         let url = format!("{SITE}/api{path}");
         let mut req = self.http.request(method, url).headers(self.headers(auth)).query(query);
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
         if let Some(b) = body {
             req = req.json(b);
         }
@@ -131,10 +146,24 @@ impl Pmv {
     /// JSON request. Auth requests that come back 401/403 trigger one silent
     /// re-login (when the user allowed storing the password) and a retry.
     pub async fn call(&self, method: Method, path: &str, query: &[(String, String)], body: Option<Value>, auth: bool) -> Result<Value> {
+        self.call_with(method, path, query, body, auth, None).await
+    }
+
+    /// `call` with a per-request total timeout, for the few site endpoints that
+    /// are slow server-side (e.g. playlists sorted by views take ~25s).
+    pub async fn call_with(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<Value>,
+        auth: bool,
+        timeout: Option<Duration>,
+    ) -> Result<Value> {
         let auth = auth && self.signed_in();
-        let mut res = self.send(method.clone(), path, query, body.as_ref(), auth).await?;
+        let mut res = self.send_with(method.clone(), path, query, body.as_ref(), auth, timeout).await?;
         if auth && matches!(res.status().as_u16(), 401 | 403) && self.try_relogin().await {
-            res = self.send(method, path, query, body.as_ref(), true).await?;
+            res = self.send_with(method, path, query, body.as_ref(), true, timeout).await?;
         }
         let status = res.status();
         let text = res.text().await?;

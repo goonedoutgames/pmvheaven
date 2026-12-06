@@ -11,6 +11,7 @@ export interface Playlist {
   thumbnailUrl?: string;
   videoThumbnails?: string[];
   validVideoCount?: number;
+  videoCount?: number;
   ownerUsername?: string;
 }
 

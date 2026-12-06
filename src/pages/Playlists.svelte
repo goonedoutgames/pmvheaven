@@ -4,39 +4,61 @@
   import { route, go, href } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
   import { loadMine, createPlaylist, type Playlist } from '../lib/playlists.svelte';
-  import { fail } from '../lib/toast.svelte';
+  import { fail, errText } from '../lib/toast.svelte';
 
   const tab = $derived(route.current.params.get('tab') || (session.account ? 'mine' : 'discover'));
+  // pmvhaven.com takes ~25s to sort public playlists by views, so it is opt-in.
+  const SORTS = [
+    { key: '-createdAt', label: 'Newest' },
+    { key: '-views', label: 'Most viewed', slow: true },
+    { key: 'name', label: 'A–Z' },
+  ] as const;
+  let q = $state('');
+  const sort = $derived(route.current.params.get('sort') || '-createdAt');
+  const slow = $derived(tab === 'discover' && !q.trim() && SORTS.some((s) => s.key === sort && 'slow' in s));
   let lists = $state<Playlist[]>([]);
   let loading = $state(false);
+  let error = $state<string | null>(null);
+  let gen = 0;
   let page = $state(1);
   let hasMore = $state(false);
-  let q = $state('');
   let newName = $state('');
 
   async function load(reset = true) {
+    // A newer load (tab/sort switch) supersedes this one's results.
+    const my = ++gen;
     loading = true;
-    if (reset) page = 1;
+    error = null;
+    if (reset) {
+      page = 1;
+      lists = [];
+    }
     try {
-      let r: any;
+      let data: Playlist[];
+      let more = false;
       if (tab === 'mine') {
-        lists = await loadMine();
-        hasMore = false;
-        return;
-      } else if (tab === 'followed') r = await api.call('GET', '/playlists/followed', { page, limit: 48 });
-      else if (q.trim()) r = await api.call('GET', '/playlists/search', { q: q.trim(), page, limit: 48 });
-      else r = await api.call('GET', '/playlists', { sort: '-views', page, limit: 48 });
-      const data: Playlist[] = (r?.data ?? r?.playlists ?? []).filter((p: any) => p.isPublic !== false || tab !== 'discover');
-      lists = reset ? data : [...lists, ...data];
-      hasMore = !!(r?.meta?.hasMore ?? r?.pagination?.hasMore);
+        data = await loadMine();
+      } else {
+        let r: any;
+        if (tab === 'followed') r = await api.call('GET', '/playlists/followed', { page, limit: 48 });
+        else if (q.trim()) r = await api.call('GET', '/playlists/search', { q: q.trim(), page, limit: 48 });
+        else r = await api.call('GET', '/playlists', { sort, page, limit: slow ? 24 : 48 }, undefined, slow ? 90_000 : undefined);
+        data = (r?.data ?? r?.playlists ?? []).filter((p: any) => p.isPublic !== false || tab !== 'discover');
+        more = !!(r?.meta?.hasMore ?? r?.pagination?.hasMore);
+      }
+      if (my !== gen) return;
+      const seen = new Set(reset ? [] : lists.map((p) => p._id));
+      lists = [...(reset ? [] : lists), ...data.filter((p) => !seen.has(p._id))];
+      hasMore = more;
     } catch (e) {
-      fail(e);
+      if (my === gen) error = errText(e);
     } finally {
-      loading = false;
+      if (my === gen) loading = false;
     }
   }
   $effect(() => {
     tab;
+    sort;
     untrack(() => load());
   });
 
@@ -65,7 +87,14 @@
     </div>
     <span class="spacer"></span>
     {#if tab === 'discover'}
-      <form onsubmit={(e) => (e.preventDefault(), load())}><input class="input" placeholder="Search playlists…" bind:value={q} /></form>
+      {#if !q.trim()}
+        <div class="row">
+          {#each SORTS as s}
+            <button class="chip" class:on={sort === s.key} onclick={() => go('/playlists', { tab: 'discover', sort: s.key }, true)}>{s.label}</button>
+          {/each}
+        </div>
+      {/if}
+      <form onsubmit={(e) => (e.preventDefault(), load())}><input class="input" placeholder="Search playlists…" bind:value={q} oninput={() => !q.trim() && load()} /></form>
     {:else if tab === 'mine'}
       <form class="row" onsubmit={create}><input class="input" placeholder="New playlist" bind:value={newName} /><button class="btn primary" disabled={!newName.trim()}>Create</button></form>
     {/if}
@@ -79,16 +108,23 @@
           <div class="cover">
             {#if p.thumbnailUrl}<img src={p.thumbnailUrl} alt="" loading="lazy" />
             {:else if p.videoThumbnails?.length}<img src={p.videoThumbnails[0]} alt="" loading="lazy" />{/if}
-            <span class="n">{p.validVideoCount ?? p.videos?.length ?? 0} videos</span>
+            <span class="n">{p.validVideoCount ?? p.videoCount ?? p.videos?.length ?? 0} videos</span>
           </div>
           <div class="t clamp-2">{p.name}</div>
           <div class="muted s">{p.ownerUsername ?? ''}{p.isPublic === false ? ' · Private' : ''}</div>
         </a>
       {:else}
-        {#if !loading}<div class="empty" style="grid-column:1/-1"><p>No playlists.</p></div>{/if}
+        {#if error}
+          <div class="empty" style="grid-column:1/-1"><h3>Couldn't load playlists</h3><p>{error}</p><button class="btn" onclick={() => load()}>Retry</button></div>
+        {:else if loading}
+          {#each Array(12) as _}<div><div class="skel" style="aspect-ratio:16/9"></div><div class="skel" style="height:14px;margin-top:10px;width:70%"></div></div>{/each}
+          {#if slow}<p class="muted slow-note">Most viewed is slow on pmvhaven.com — this can take up to half a minute.</p>{/if}
+        {:else}
+          <div class="empty" style="grid-column:1/-1"><p>{tab === 'mine' ? "You haven't made any playlists yet." : 'No playlists.'}</p></div>
+        {/if}
       {/each}
     </div>
-    {#if hasMore}<div style="text-align:center;margin-top:1rem"><button class="btn" onclick={() => ((page += 1), load(false))}>Load more</button></div>{/if}
+    {#if hasMore && lists.length}<div style="text-align:center;margin-top:1rem"><button class="btn" disabled={loading} onclick={() => ((page += 1), load(false))}>{loading ? 'Loading…' : 'Load more'}</button></div>{/if}
   {/if}
 </div>
 
@@ -100,4 +136,5 @@
   .t { margin-top: 0.55rem; font-weight: 600; }
   .pl:hover .t { color: var(--accent-2); }
   .s { font-size: 12.5px; }
+  .slow-note { grid-column: 1 / -1; text-align: center; }
 </style>

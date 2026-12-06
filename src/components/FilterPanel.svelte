@@ -3,6 +3,7 @@
   import Icon from './Icon.svelte';
   import { SORTS, UPLOADED, QUALITIES, ASPECTS, CHIPS, DURATIONS, chipState, cycleChip, list, setList, activeCount } from '../lib/filters';
   import { session } from '../lib/session.svelte';
+  import { ratingStyle, ratingHue } from '../lib/format';
   import { api } from '../lib/api';
   import { toast, fail } from '../lib/toast.svelte';
 
@@ -21,6 +22,13 @@
       setList(p, k, cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v]);
     });
   const n = $derived(activeCount(params));
+
+  // The slider moves a local draft and only commits on release, so dragging
+  // doesn't refetch the grid at every step.
+  let ratingDraft = $state(0);
+  $effect(() => {
+    ratingDraft = Number(params.get('minRating')) || 0;
+  });
   const durKey = $derived(`${params.get('durMin') ?? ''}-${params.get('durMax') ?? ''}`);
 
   let naming = $state(false);
@@ -108,11 +116,21 @@
         </select>
       </div>
       <div class="field">
-        <span>Min rating</span>
-        <select class="input" value={params.get('minRating') ?? ''} onchange={(e) => set('minRating', e.currentTarget.value)}>
-          <option value="">Any</option>
-          {#each [50, 60, 70, 80, 90] as r}<option value={String(r)}>{r}%+</option>{/each}
-        </select>
+        <span>Min rating <b class="rv" class:any={!ratingDraft} style={ratingDraft ? ratingStyle(ratingDraft, 1000) : ''}>{ratingDraft ? `${ratingDraft}%+` : 'Any'}</b></span>
+        <input
+          class="slider"
+          type="range"
+          min="0"
+          max="99"
+          step="1"
+          bind:value={ratingDraft}
+          style:--fill="{(ratingDraft / 99) * 100}%"
+          style:--tint={ratingDraft ? `oklch(0.78 0.13 ${ratingHue(ratingDraft)})` : 'var(--line)'}
+          onchange={() => set('minRating', ratingDraft ? String(ratingDraft) : '')}
+          ondblclick={() => ((ratingDraft = 0), set('minRating', ''))}
+          aria-label="Minimum rating"
+          title="Drag to set; double-click to clear. Arrow keys step by 1%."
+        />
       </div>
       <div class="field">
         <span>Min views</span>
@@ -155,6 +173,15 @@
   .field > span { font-size: 12px; font-weight: 650; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.05em; }
   .field em { text-transform: none; letter-spacing: 0; font-style: normal; font-weight: 500; }
   .wide { grid-column: span 2; }
+  .rv { float: right; text-transform: none; letter-spacing: 0; font-variant-numeric: tabular-nums; color: oklch(0.85 var(--rc) var(--rh)); }
+  .rv.any { color: var(--muted); font-weight: 500; }
+  .slider { -webkit-appearance: none; appearance: none; width: 100%; height: 34px; background: transparent; cursor: pointer; margin: 0; }
+  .slider::-webkit-slider-runnable-track { height: 6px; border-radius: 99px; background: linear-gradient(90deg, var(--tint) var(--fill), var(--surface-2) var(--fill)); border: 1px solid var(--line); }
+  .slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%; background: var(--text); border: 3px solid var(--tint); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45); transition: transform 0.12s; }
+  .slider:hover::-webkit-slider-thumb, .slider:focus-visible::-webkit-slider-thumb { transform: scale(1.15); }
+  .slider::-moz-range-track { height: 6px; border-radius: 99px; background: var(--surface-2); }
+  .slider::-moz-range-progress { height: 6px; border-radius: 99px; background: var(--tint); }
+  .slider::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--text); border: 3px solid var(--tint); }
   .wide2 { grid-column: 1 / -1; }
   @media (max-width: 1100px) { .wide { grid-column: span 1; } }
 </style>

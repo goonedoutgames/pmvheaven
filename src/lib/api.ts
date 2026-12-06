@@ -42,8 +42,8 @@ export const api = {
   random: (limit = 24) => invoke<Page<Video>>('videos_from', { path: '/videos/random', query: q({ limit }), auth: false }),
 
   /** Allow-listed passthrough to any PMVHaven endpoint. */
-  call: <T = any>(method: string, path: string, query?: Record<string, any>, body?: unknown) =>
-    invoke<T>('api', { method, path, query: query ? q(query) : null, body: body ?? null }),
+  call: <T = any>(method: string, path: string, query?: Record<string, any>, body?: unknown, timeoutMs?: number) =>
+    invoke<T>('api', { method, path, query: query ? q(query) : null, body: body ?? null, timeoutMs: timeoutMs ?? null }),
   get: <T = any>(path: string, query?: Record<string, any>, ttl = 60_000) =>
     cached(`g:${path}:${JSON.stringify(query ?? {})}`, ttl, () => api.call<T>('GET', path, query)),
   rate: (id: string, action: 'like' | 'unlike' | 'dislike' | 'undislike') => invoke<any>('video_rate', { id, action }),

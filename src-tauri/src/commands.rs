@@ -116,7 +116,14 @@ pub async fn videos_bulk(st: S<'_>, ids: Vec<String>) -> Result<Vec<Video>> {
 /// Generic, allow-listed API passthrough for the long tail of endpoints
 /// (comments, playlists, subscriptions, notifications, autocomplete…).
 #[tauri::command]
-pub async fn api(st: S<'_>, method: String, path: String, query: Option<Query>, body: Option<Value>) -> Result<Value> {
+pub async fn api(
+    st: S<'_>,
+    method: String,
+    path: String,
+    query: Option<Query>,
+    body: Option<Value>,
+    timeout_ms: Option<u64>,
+) -> Result<Value> {
     let m = Method::from_bytes(method.to_uppercase().as_bytes()).map_err(|_| Error::msg("bad method"))?;
     if !passthrough_allowed(&m, &path) {
         return Err(Error::msg(format!("endpoint not allowed: {method} {path}")));
@@ -125,7 +132,9 @@ pub async fn api(st: S<'_>, method: String, path: String, query: Option<Query>, 
     if m != Method::GET && !auth {
         return Err(Error::NotSignedIn);
     }
-    st.pmv.call(m, &path, &query.unwrap_or_default(), body, auth).await
+    // Capped so a page can't hold a request open indefinitely.
+    let timeout = timeout_ms.map(|ms| std::time::Duration::from_millis(ms.clamp(1_000, 120_000)));
+    st.pmv.call_with(m, &path, &query.unwrap_or_default(), body, auth, timeout).await
 }
 
 #[tauri::command]

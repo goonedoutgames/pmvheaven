@@ -41,10 +41,13 @@ export function likeRatio(likes: number, dislikes: number): number | null {
  * 80–99% and a linear scale would paint them all the same green. Chroma grows
  * with vote count (log scale, full at ~100 votes) so thin samples read muted.
  */
-export function ratingStyle(pct: number, votes: number): string {
+export function ratingHue(pct: number): number {
   const t = Math.min(1, Math.max(0, (pct - 50) / 48));
-  const eased = t * t * (3 - 2 * t);
-  const hue = 22 + eased * 123;
+  return 22 + t * t * (3 - 2 * t) * 123;
+}
+
+export function ratingStyle(pct: number, votes: number): string {
+  const hue = ratingHue(pct);
   const conf = Math.min(1, Math.log10(votes + 1) / 2);
   const chroma = 0.035 + 0.115 * conf;
   return `--rh:${hue.toFixed(1)};--rc:${chroma.toFixed(3)}`;
