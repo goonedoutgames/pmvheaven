@@ -1,0 +1,48 @@
+[package]
+name = "pmvheaven"
+version = "3.0.0"
+description = "Ad-free PMVHaven desktop client"
+authors = ["PMVHeaven"]
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "pmvheaven_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-window-state = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "gzip"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+futures-util = "0.3"
+url = "2"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+aes-gcm = "0.10"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+log = "0.4"
+env_logger = "0.11"
+parking_lot = "0.12"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3
+panic = "abort"

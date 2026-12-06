@@ -31,3 +31,7 @@ packaging/flatpak/cargo-sources.json
 *.swo
 .idea/
 .vscode/
+
+# Node / Vite / Tauri
+node_modules/
+src-tauri/gen/schemas/
