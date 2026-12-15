@@ -1,0 +1,113 @@
+name: Build
+
+# Builds the Windows installer on every push and pull request (download it from
+# the run's artifacts). Pushing a tag vX.Y.Z publishes a GitHub release with the
+# installer attached. The tag must match the version in tauri.conf.json,
+# Cargo.toml and package.json.
+#
+# Optional repository secrets, baked in at build time for cloud sync:
+#   PMV_DROPBOX_APP_KEY, PMV_GOOGLE_CLIENT_ID, PMV_GOOGLE_CLIENT_SECRET
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    env:
+      PMV_DROPBOX_APP_KEY: ${{ secrets.PMV_DROPBOX_APP_KEY }}
+      PMV_GOOGLE_CLIENT_ID: ${{ secrets.PMV_GOOGLE_CLIENT_ID }}
+      PMV_GOOGLE_CLIENT_SECRET: ${{ secrets.PMV_GOOGLE_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read and cross-check version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(jq -r .version src-tauri/tauri.conf.json)"
+          CARGO="$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n1)"
+          NPM="$(jq -r .version package.json)"
+          if [[ "$VERSION" != "$CARGO" || "$VERSION" != "$NPM" ]]; then
+            echo "::error::Versions differ: tauri.conf.json=$VERSION Cargo.toml=$CARGO package.json=$NPM"; exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF_NAME#v}" != "$VERSION" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $VERSION"; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building PMVHeaven $VERSION"
+
+      - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check frontend
+        run: pnpm check
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked --lib
+
+      - name: Build NSIS installer
+        run: pnpm tauri build --bundles nsis -- --locked
+
+      - name: Stage installer
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          NAME="PMVHeaven-${{ steps.version.outputs.version }}-x86_64-setup.exe"
+          mkdir -p out
+          cp "$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -n1)" "out/$NAME"
+          (cd out && sha256sum "$NAME" > "$NAME.sha256")
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PMVHeaven-${{ steps.version.outputs.version }}-windows
+          path: out/*
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NAME: ${{ steps.stage.outputs.name }}
+        run: |
+          set -euo pipefail
+          NOTES=$(printf '%s\n' \
+            "Download \`$NAME\` and run it to install or update PMVHeaven on Windows 10 or 11." \
+            "" \
+            "SHA-256: \`$(cut -d' ' -f1 "out/$NAME.sha256")\`")
+          gh release create "$GITHUB_REF_NAME" out/* --title "PMVHeaven $VERSION" --notes "$NOTES" --verify-tag
